@@ -1,5 +1,6 @@
 import 'dart:ui' as ui;
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/foundation.dart';
@@ -152,6 +153,96 @@ class SessionViewState extends State<SessionView>
         viewId: _viewId ?? 0,
       ),
     );
+  }
+
+  /// Exercises a finger's Flutter event path on a running client, the way
+  /// [agentTrackpad] does a trackpad's: a phone has no other pointer, and no
+  /// simulator or emulator tool sends a pinch. One stroke per finger, in this
+  /// viewport's local coordinates. Every finger goes down at its first point
+  /// together, they move in step over [duration], rest for [hold] and lift
+  /// together. A stroke of one point is a tap, or with [hold] a long press.
+  ///
+  /// The gesture translator times presses against the wall clock, so this
+  /// takes the time the gesture does.
+  Future<void> agentTouch({
+    required List<List<Offset>> fingers,
+    Duration duration = const Duration(milliseconds: 160),
+    Duration hold = Duration.zero,
+  }) async {
+    if (fingers.isEmpty || fingers.any((stroke) => stroke.isEmpty)) {
+      throw ArgumentError('every finger needs at least one point');
+    }
+    // What was asked for, before the per-finger `input.touchDown` entries the
+    // events below produce: a gesture another recogniser takes away shows as
+    // this entry with no button after it.
+    AgentTrace.log('input.touch', {
+      'fingers': fingers.length,
+      'points': [for (final stroke in fingers) stroke.length],
+      'durationMs': duration.inMilliseconds,
+      'holdMs': hold.inMilliseconds,
+      'pointerMode': widget.pointerMode.name,
+    });
+    final box = context.findRenderObject()! as RenderBox;
+    final view = _viewId ?? 0;
+    // Identifiers no platform touch has, beside the trackpad's.
+    const first = 0x525400;
+    final steps = fingers.map((stroke) => stroke.length).reduce(math.max);
+    Offset at(int finger, int step) {
+      final stroke = fingers[finger];
+      return box.localToGlobal(stroke[math.min(step, stroke.length - 1)]);
+    }
+
+    final clock = Stopwatch()..start();
+    void send(PointerEvent event) =>
+        GestureBinding.instance.handlePointerEvent(event);
+    for (var finger = 0; finger < fingers.length; finger++) {
+      send(
+        PointerDownEvent(
+          timeStamp: clock.elapsed,
+          pointer: first + finger,
+          device: first + finger,
+          kind: PointerDeviceKind.touch,
+          position: at(finger, 0),
+          viewId: view,
+        ),
+      );
+    }
+    var step = 0;
+    try {
+      final pause = steps > 1 ? duration ~/ (steps - 1) : duration;
+      for (step = 1; step < steps; step++) {
+        await Future<void>.delayed(pause);
+        for (var finger = 0; finger < fingers.length; finger++) {
+          final position = at(finger, step);
+          send(
+            PointerMoveEvent(
+              timeStamp: clock.elapsed,
+              pointer: first + finger,
+              device: first + finger,
+              kind: PointerDeviceKind.touch,
+              position: position,
+              delta: position - at(finger, step - 1),
+              viewId: view,
+            ),
+          );
+        }
+      }
+      await Future<void>.delayed(steps > 1 ? hold : duration + hold);
+    } finally {
+      // Whatever happened in between, no finger stays down.
+      for (var finger = 0; finger < fingers.length; finger++) {
+        send(
+          PointerUpEvent(
+            timeStamp: clock.elapsed,
+            pointer: first + finger,
+            device: first + finger,
+            kind: PointerDeviceKind.touch,
+            position: at(finger, math.min(step, steps - 1)),
+            viewId: view,
+          ),
+        );
+      }
+    }
   }
 
   /// Renders just the same pointer plane used over native video, so an agent

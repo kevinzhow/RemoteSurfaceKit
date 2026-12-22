@@ -1,3 +1,7 @@
+// The Mac desktop's presenter: AppKit views and a display layer below Flutter.
+// iOS presents through Flutter textures (RdpTexture.swift) and compiles none of
+// this.
+#if os(macOS)
 import AVFoundation
 import Cocoa
 import CoreImage
@@ -568,3 +572,4 @@ public final class RdpDirectPresenter {
   }
   deinit { stop() }
 }
+#endif

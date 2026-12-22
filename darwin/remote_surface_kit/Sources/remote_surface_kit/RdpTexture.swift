@@ -1,6 +1,23 @@
-import Cocoa
 import CoreVideo
+#if os(macOS)
+import Cocoa
 import FlutterMacOS
+#else
+import Flutter
+import UIKit
+#endif
+
+/// Where the embedding app carries the bridge. A Mac app ships loose dylibs in
+/// Frameworks; an iOS app may only carry dynamic code inside frameworks, so
+/// native/build-ios.sh wraps the same library as rdpbridge.framework.
+func rdpBridgeDefaultPath() -> String? {
+  #if os(macOS)
+  let name = "librdpbridge.dylib"
+  #else
+  let name = "rdpbridge.framework/rdpbridge"
+  #endif
+  return Bundle.main.privateFrameworksURL?.appendingPathComponent(name).path
+}
 
 private typealias FrameSerial = @convention(c) (UnsafeMutableRawPointer?) -> UInt64
 private typealias CopyPixelBuffer = @convention(c) (UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?
@@ -23,8 +40,7 @@ private final class RdpFrameAPI {
   private let library: UnsafeMutableRawPointer
 
   init?(libraryPath: String? = nil) {
-    let path = libraryPath ?? Bundle.main.privateFrameworksURL?.appendingPathComponent("librdpbridge.dylib").path
-    guard let path, let library = dlopen(path, RTLD_NOW) else { return nil }
+    guard let path = libraryPath ?? rdpBridgeDefaultPath(), let library = dlopen(path, RTLD_NOW) else { return nil }
     guard let serial = dlsym(library, "rdp_session_frame_serial"),
       let copy = dlsym(library, "rdp_session_copy_pixel_buffer"),
       let appSerial = dlsym(library, "rdp_session_app_frame_serial"),
@@ -123,19 +139,29 @@ private final class RdpTexture: NSObject, FlutterTexture {
     var time = timespec()
     clock_gettime(CLOCK_UPTIME_RAW, &time)
     let now = UInt64(time.tv_sec) * 1_000_000_000 + UInt64(time.tv_nsec)
-    NSLog("[latency/macos] %@ session=%llu window=%u serial=%llu published_ns=%llu now_ns=%llu",
-      stage, sessionKey, windowID, serial, published, now)
+    #if os(macOS)
+    let platform = "macos"
+    #else
+    let platform = "ios"
+    #endif
+    NSLog("[latency/%@] %@ session=%llu window=%u serial=%llu published_ns=%llu now_ns=%llu",
+      platform, stage, sessionKey, windowID, serial, published, now)
   }
 }
 
 public final class RdpTexturePlugin: NSObject, FlutterPlugin {
   private let registry: FlutterTextureRegistry
   private var api: RdpFrameAPI?
-  private var directAPI: RdpDirectAPI?
   private var customLibraryPath: String?
+  // The native display layer below Flutter is the Mac desktop's presenter.
+  // iOS presents through Flutter textures only: `prepareDirect` answers false
+  // there and the session takes the shared compositor or the texture path.
+  #if os(macOS)
+  private var directAPI: RdpDirectAPI?
   private weak var flutterView: NSView?
   private var directs: [UInt: RdpDirectPresenter] = [:]
   private var directSerials: [UInt: UInt64] = [:]
+  #endif
   private var textures: [Int64: RdpTexture] = [:]
   private var timer: Timer?
   private var wakes: [UInt: DispatchSourceRead] = [:]
@@ -147,6 +173,7 @@ public final class RdpTexturePlugin: NSObject, FlutterPlugin {
   private let pollMilliseconds = ProcessInfo.processInfo.environment["REMOTE_SURFACE_MACOS_POLL_MS"]
     .flatMap(Double.init).flatMap { $0.isFinite && $0 >= 1 && $0 <= 1000 ? $0 : nil }
 
+  #if os(macOS)
   private init(registry: FlutterTextureRegistry, view: NSView?) {
     self.registry = registry; self.flutterView = view
   }
@@ -157,6 +184,16 @@ public final class RdpTexturePlugin: NSObject, FlutterPlugin {
     plugin.channel = channel
     registrar.addMethodCallDelegate(plugin, channel: channel)
   }
+  #else
+  private init(registry: FlutterTextureRegistry) { self.registry = registry }
+
+  public static func register(with registrar: FlutterPluginRegistrar) {
+    let plugin = RdpTexturePlugin(registry: registrar.textures())
+    let channel = FlutterMethodChannel(name: "remote_surface/texture", binaryMessenger: registrar.messenger())
+    plugin.channel = channel
+    registrar.addMethodCallDelegate(plugin, channel: channel)
+  }
+  #endif
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     if call.method == "prepareSession" {
@@ -179,50 +216,12 @@ public final class RdpTexturePlugin: NSObject, FlutterPlugin {
       result(FlutterError(code: "invalid_argument", message: "Expected an integer", details: nil))
       return
     }
+    #if os(macOS)
+    if handleDirect(call, argument: argument, mixed: mixed, application: application, result: result) { return }
+    #else
+    if call.method == "prepareDirect" { result(false); return }
+    #endif
     switch call.method {
-    case "directFrame":
-      guard var frame = directs[argument.uintValue]?.frame(), let png = frame["png"] as? Data else {
-        result(FlutterError(code: "frame_unavailable", message: "No native frame submitted", details: nil)); return
-      }
-      frame["png"] = FlutterStandardTypedData(bytes: png)
-      result(frame)
-    case "prepareDirect":
-      let libraryPath = (mixed?["libraryPath"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? customLibraryPath
-      if api == nil { api = RdpFrameAPI(libraryPath: libraryPath) }
-      if directAPI == nil {
-        let resolved = libraryPath ?? Bundle.main.privateFrameworksURL?.appendingPathComponent("librdpbridge.dylib").path
-        if let resolved { directAPI = RdpDirectAPI(libraryPath: resolved) }
-      }
-      let key = argument.uintValue
-      if directs[key] != nil { result(true); return }
-      guard let api, let directAPI, let flutterView,
-        let session = UnsafeMutableRawPointer(bitPattern: key),
-        let presenter = RdpDirectPresenter(
-          session: session,
-          flutterView: flutterView,
-          api: directAPI,
-          preferNativeYuv: mixed?["preferNativeYuv"] as? Bool,
-          latencyTrace: mixed?["latencyTrace"] as? Bool
-        )
-      else { result(false); return }
-      directs[key] = presenter
-      watch(session, api: api); updateFallbackTimer()
-      result(true)
-    case "setDirectRect":
-      let values = application ?? [:]
-      let rect = CGRect(x: values["x"]?.doubleValue ?? 0, y: values["y"]?.doubleValue ?? 0,
-        width: values["width"]?.doubleValue ?? 0, height: values["height"]?.doubleValue ?? 0)
-      let source = CGRect(x: values["srcX"]?.doubleValue ?? 0, y: values["srcY"]?.doubleValue ?? 0,
-        width: values["srcW"]?.doubleValue ?? 1, height: values["srcH"]?.doubleValue ?? 1)
-      if [rect.minX, rect.minY, rect.width, rect.height].allSatisfy({ $0.isFinite }) {
-        directs[argument.uintValue]?.setRect(rect, source: source)
-      }
-      result(nil)
-    case "disposeDirect":
-      let key = argument.uintValue
-      directs.removeValue(forKey: key)?.stop(); directSerials.removeValue(forKey: key)
-      unwatchIfUnused(key); updateFallbackTimer()
-      result(nil)
     case "watchGraphics":
       if api == nil { api = RdpFrameAPI(libraryPath: customLibraryPath) }
       guard let api, let session = UnsafeMutableRawPointer(bitPattern: argument.uintValue) else {
@@ -248,7 +247,7 @@ public final class RdpTexturePlugin: NSObject, FlutterPlugin {
       }
       let texture = RdpVideoTexture(buffer: Unmanaged<CVPixelBuffer>.fromOpaque(pointer).takeRetainedValue())
       let id = registry.register(texture)
-      guard id != 0 else {
+      guard registered(id) else {
         result(FlutterError(code: "texture_unavailable", message: "Video texture registration failed", details: nil)); return
       }
       videos[id] = texture
@@ -270,7 +269,7 @@ public final class RdpTexturePlugin: NSObject, FlutterPlugin {
       }
       let texture = RdpTexture(session: session, api: api, windowID: window)
       let id = registry.register(texture)
-      guard id != 0 else {
+      guard registered(id) else {
         result(FlutterError(code: "texture_unavailable", message: "Could not register the RDP texture", details: nil))
         return
       }
@@ -293,6 +292,71 @@ public final class RdpTexturePlugin: NSObject, FlutterPlugin {
     }
   }
 
+  /// Whether a registration produced a texture. The Mac registry answers 0
+  /// for one it could not make. The iOS registry numbers its textures from 0
+  /// and has no failure value, so its first texture is 0 and is a texture.
+  private func registered(_ id: Int64) -> Bool {
+    #if os(macOS)
+    return id != 0
+    #else
+    return true
+    #endif
+  }
+
+  #if os(macOS)
+  /// The Mac desktop's native presenter. True when the call was one of its own.
+  private func handleDirect(_ call: FlutterMethodCall, argument: NSNumber, mixed: [String: Any]?,
+    application: [String: NSNumber]?, result: @escaping FlutterResult) -> Bool {
+    switch call.method {
+    case "directFrame":
+      guard var frame = directs[argument.uintValue]?.frame(), let png = frame["png"] as? Data else {
+        result(FlutterError(code: "frame_unavailable", message: "No native frame submitted", details: nil)); return true
+      }
+      frame["png"] = FlutterStandardTypedData(bytes: png)
+      result(frame)
+    case "prepareDirect":
+      let libraryPath = (mixed?["libraryPath"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? customLibraryPath
+      if api == nil { api = RdpFrameAPI(libraryPath: libraryPath) }
+      if directAPI == nil {
+        if let resolved = libraryPath ?? rdpBridgeDefaultPath() { directAPI = RdpDirectAPI(libraryPath: resolved) }
+      }
+      let key = argument.uintValue
+      if directs[key] != nil { result(true); return true }
+      guard let api, let directAPI, let flutterView,
+        let session = UnsafeMutableRawPointer(bitPattern: key),
+        let presenter = RdpDirectPresenter(
+          session: session,
+          flutterView: flutterView,
+          api: directAPI,
+          preferNativeYuv: mixed?["preferNativeYuv"] as? Bool,
+          latencyTrace: mixed?["latencyTrace"] as? Bool
+        )
+      else { result(false); return true }
+      directs[key] = presenter
+      watch(session, api: api); updateFallbackTimer()
+      result(true)
+    case "setDirectRect":
+      let values = application ?? [:]
+      let rect = CGRect(x: values["x"]?.doubleValue ?? 0, y: values["y"]?.doubleValue ?? 0,
+        width: values["width"]?.doubleValue ?? 0, height: values["height"]?.doubleValue ?? 0)
+      let source = CGRect(x: values["srcX"]?.doubleValue ?? 0, y: values["srcY"]?.doubleValue ?? 0,
+        width: values["srcW"]?.doubleValue ?? 1, height: values["srcH"]?.doubleValue ?? 1)
+      if [rect.minX, rect.minY, rect.width, rect.height].allSatisfy({ $0.isFinite }) {
+        directs[argument.uintValue]?.setRect(rect, source: source)
+      }
+      result(nil)
+    case "disposeDirect":
+      let key = argument.uintValue
+      directs.removeValue(forKey: key)?.stop(); directSerials.removeValue(forKey: key)
+      unwatchIfUnused(key); updateFallbackTimer()
+      result(nil)
+    default:
+      return false
+    }
+    return true
+  }
+  #endif
+
   private func watch(_ session: UnsafeMutableRawPointer, api: RdpFrameAPI) {
     let key = UInt(bitPattern: session)
     guard pollMilliseconds == nil, wakes[key] == nil,
@@ -311,7 +375,9 @@ public final class RdpTexturePlugin: NSObject, FlutterPlugin {
         break
       }
       guard let self else { return }
+      #if os(macOS)
       self.notifyDirect(key)
+      #endif
       self.notifyGraphics(key)
       for (id, texture) in self.textures where texture.sessionKey == key && texture.hasNewFrame() {
         self.registry.textureFrameAvailable(id)
@@ -323,12 +389,17 @@ public final class RdpTexturePlugin: NSObject, FlutterPlugin {
   }
 
   private func updateFallbackTimer() {
-    let needed = textures.values.contains { wakes[$0.sessionKey] == nil } || graphics.contains { wakes[$0] == nil } || directs.keys.contains { wakes[$0] == nil }
+    var needed = textures.values.contains { wakes[$0.sessionKey] == nil } || graphics.contains { wakes[$0] == nil }
+    #if os(macOS)
+    needed = needed || directs.keys.contains { wakes[$0] == nil }
+    #endif
     if !needed { timer?.invalidate(); timer = nil; return }
     guard timer == nil else { return }
     let poll = Timer(timeInterval: (pollMilliseconds ?? 16) / 1000, repeats: true) { [weak self] _ in
       guard let self else { return }
+      #if os(macOS)
       for key in self.directs.keys where self.wakes[key] == nil { self.notifyDirect(key) }
+      #endif
       for key in self.graphics where self.wakes[key] == nil { self.notifyGraphics(key) }
       for (id, texture) in self.textures where self.wakes[texture.sessionKey] == nil && texture.hasNewFrame() {
         self.registry.textureFrameAvailable(id)
@@ -339,11 +410,15 @@ public final class RdpTexturePlugin: NSObject, FlutterPlugin {
   }
 
   private func unwatchIfUnused(_ key: UInt) {
-    if directs[key] == nil && !graphics.contains(key) && !textures.values.contains(where: { $0.sessionKey == key }) {
+    #if os(macOS)
+    if directs[key] != nil { return }
+    #endif
+    if !graphics.contains(key) && !textures.values.contains(where: { $0.sessionKey == key }) {
       wakes.removeValue(forKey: key)?.cancel()
     }
   }
 
+  #if os(macOS)
   private func notifyDirect(_ key: UInt) {
     guard let direct = directs[key], let api else { return }
     direct.receive()
@@ -359,6 +434,7 @@ public final class RdpTexturePlugin: NSObject, FlutterPlugin {
       direct.display(Unmanaged<CVPixelBuffer>.fromOpaque(pointer).takeRetainedValue(), serial: serial, published: published)
     }
   }
+  #endif
 
   private func notifyGraphics(_ key: UInt) {
     guard graphics.contains(key), notifiedGraphics.insert(key).inserted else { return }
@@ -370,6 +446,8 @@ public final class RdpTexturePlugin: NSObject, FlutterPlugin {
     timer?.invalidate()
     for source in wakes.values { source.cancel() }
     for texture in textures.values { texture.detach() }
+    #if os(macOS)
     for direct in directs.values { direct.stop() }
+    #endif
   }
 }

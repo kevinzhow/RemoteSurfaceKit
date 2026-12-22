@@ -12,7 +12,7 @@ import 'window_policy.dart';
 /// Register the app's Swift platform adapter before any connection starts,
 /// including the image fallback. The native owner controls its full lifetime.
 Future<void> prepareSessionPlatform({String? libraryPath}) async {
-  if (!Platform.isMacOS) return;
+  if (!Platform.isMacOS && !Platform.isIOS) return;
   try {
     final resolved = libraryPath ?? RdpBindings.configuredLibraryPath;
     await const MethodChannel('remote_surface/texture').invokeMethod<void>(

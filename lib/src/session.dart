@@ -825,7 +825,7 @@ class RdpSessionController extends SessionSurface {
     _bindings.unlockFrame(session);
 
     _decoding = true;
-    final format = Platform.isMacOS
+    final format = RdpBindings.bgraFrames
         ? ui.PixelFormat.bgra8888
         : ui.PixelFormat.rgba8888;
     ui.decodeImageFromPixels(bytes, w, h, format, (image) {

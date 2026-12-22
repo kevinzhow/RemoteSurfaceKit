@@ -1,5 +1,5 @@
 name: remote_surface_kit
-description: Reusable RemoteSurface RDP session engine, Flutter view, and macOS presentation plugin.
+description: Reusable RemoteSurface RDP session engine, Flutter view, and the macOS and iOS presentation plugin.
 publish_to: 'none'
 version: 0.1.0
 
@@ -23,8 +23,13 @@ dev_dependencies:
 flutter:
   plugin:
     platforms:
+      # One Swift source tree for both, in darwin/.
+      ios:
+        pluginClass: RdpTexturePlugin
+        sharedDarwinSource: true
       macos:
         pluginClass: RdpTexturePlugin
+        sharedDarwinSource: true
   shaders:
     - shaders/surface_alpha.frag
     - shaders/surface_copy.frag

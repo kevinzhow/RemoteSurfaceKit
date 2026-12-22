@@ -1,8 +1,12 @@
-import Cocoa
+import Foundation
 
 /// App Nap may throttle an occluded connection's timers, disk and network before
 /// its first audio callback. A live session is user-requested work regardless of
 /// its renderer, audibility or window visibility. Idle system sleep stays allowed.
+///
+/// iOS has no App Nap and the same call is only a statement of intent there: a
+/// backgrounded iOS app is suspended whatever it declares, and its connection
+/// ends when the system closes the socket.
 public final class RdpSessionActivity {
   private static let lock = NSLock()
   // `nonisolated(unsafe)`: all four are under `lock`.

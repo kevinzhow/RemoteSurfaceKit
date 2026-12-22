@@ -335,6 +335,17 @@ class RdpBindings {
 
   static RdpBindings get instance => _instance ??= RdpBindings(open());
 
+  /// Where an iOS app carries one of the frameworks native/build-ios.sh
+  /// packages: `<App>.app/Frameworks/<name>.framework/<name>`.
+  static String iosFramework(String name) {
+    final app = File(Platform.resolvedExecutable).parent.path;
+    return '$app/Frameworks/$name.framework/$name';
+  }
+
+  /// Whether published frames are BGRA, which is what CoreVideo and both
+  /// Apple texture registries want; every other platform publishes RGBA.
+  static bool get bgraFrames => Platform.isMacOS || Platform.isIOS;
+
   static DynamicLibrary open({String? libraryPath}) {
     final override = libraryPath ?? _configuredLibraryPath;
     if (override != null && override.isNotEmpty) {
@@ -353,8 +364,9 @@ class RdpBindings {
       return DynamicLibrary.open('$frameworks/Frameworks/librdpbridge.dylib');
     }
     if (Platform.isIOS) {
-      // Linked into the app bundle rather than shipped as a loose dylib.
-      return DynamicLibrary.process();
+      // The same library as on macOS, wrapped as a framework because an iOS
+      // app may carry dynamic code in no other form (native/build-ios.sh).
+      return DynamicLibrary.open(iosFramework('rdpbridge'));
     }
     throw UnsupportedError('${Platform.operatingSystem} is not supported');
   }

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:ffi';
-import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:ffi/ffi.dart';
@@ -10,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../agent/trace.dart';
 import '../native_ownership_bindings.g.dart' as ownership;
 import '../native_resource.dart';
+import '../process_environment.dart';
 
 import 'bindings.g.dart';
 import 'compositor.dart';
@@ -137,7 +137,7 @@ class FlutterGraphicsSession implements Finalizable {
   }) async {
     final enabled =
         enableFlutterGpu ??
-        (Platform.environment['REMOTE_SURFACE_FLUTTER_GPU'] != '0');
+        (environmentVariable('REMOTE_SURFACE_FLUTTER_GPU') != '0');
     if (!enabled) return null;
     try {
       if (await _channel.invokeMethod<bool>('graphicsCapabilities', {
@@ -356,7 +356,7 @@ class FlutterGraphicsSession implements Finalizable {
           'rectHeight': p.outputRect.height.round(),
           'frameId': p.frameId,
         });
-        if (Platform.environment['REMOTE_SURFACE_TRACE_WINDOWS'] == '1') {
+        if (environmentVariable('REMOTE_SURFACE_TRACE_WINDOWS') == '1') {
           final geometry =
               '${surface.width}x${surface.height} -> ${frame.width}x${frame.height}';
           if (_traceGeometry[p.window] != geometry) {
@@ -386,7 +386,7 @@ class FlutterGraphicsSession implements Finalizable {
           transferred.add(p);
           onFrame?.call(p.window, frame);
         }
-        if (Platform.environment['REMOTE_SURFACE_LATENCY_TRACE'] == '1') {
+        if (environmentVariable('REMOTE_SURFACE_LATENCY_TRACE') == '1') {
           final ready = _bindings.rdp_graphics_now_ns();
           debugPrint(
             '[latency/flutter] ready window=${p.window} serial=${p.serial} '

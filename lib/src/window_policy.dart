@@ -52,7 +52,11 @@ abstract final class SharedWindowPolicy {
     if (Platform.isAndroid || Platform.isLinux) {
       return DynamicLibrary.open('librsframe.so');
     }
-    if (Platform.isIOS) return DynamicLibrary.process();
+    if (Platform.isIOS) {
+      // rsframe.framework, as native/build-ios.sh packages every library.
+      final app = File(Platform.resolvedExecutable).parent.path;
+      return DynamicLibrary.open('$app/Frameworks/rsframe.framework/rsframe');
+    }
     throw UnsupportedError(
       'Shared window policy is unavailable on ${Platform.operatingSystem}',
     );

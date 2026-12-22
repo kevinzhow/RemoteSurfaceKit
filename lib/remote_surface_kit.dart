@@ -20,6 +20,7 @@ export 'src/native_resource.dart';
 export 'src/native_session_resource.dart';
 export 'src/performance.dart';
 export 'src/performance_native.dart' show NativePerformance;
+export 'src/process_environment.dart';
 export 'src/remote_cursor.dart';
 export 'src/remote_pointer.dart';
 export 'src/session.dart' show RdpSessionController;

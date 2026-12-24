@@ -3,9 +3,9 @@ Pod::Spec.new do |s|
   s.version          = '0.1.0'
   s.summary          = 'RemoteSurface presentation plugin for macOS and iOS.'
   s.description      = 'Provides the remote_surface/texture Flutter plugin: Flutter textures on both platforms, and on macOS the AVSampleBufferDisplayLayer direct presenter and App Nap session activity tracking.'
-  s.homepage         = 'https://github.com/Myoland/RemoteSurface'
-  s.license          = { :type => 'Proprietary' }
-  s.author           = { 'Myoland' => 'engineering@myoland.example' }
+  s.homepage         = 'https://github.com/kevinzhow/RemoteSurfaceKit'
+  s.license          = { :type => 'MIT', :file => '../LICENSE' }
+  s.author           = 'kevinzhow'
   s.source           = { :path => '.' }
   s.source_files     = 'remote_surface_kit/Sources/remote_surface_kit/**/*'
   s.ios.dependency 'Flutter'

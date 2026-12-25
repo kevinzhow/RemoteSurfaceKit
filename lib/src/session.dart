@@ -49,14 +49,46 @@ class RdpSessionController extends SessionSurface {
     // Android's plugin pushes a wake on every frame and every state change, so
     // the steady-state poll becomes a slow watchdog and a disconnect shows at
     // once. Other platforms never invoke this channel and keep polling.
-    if (Platform.isAndroid) {
-      _wakeChannel.setMethodCallHandler((call) async {
-        if (call.method == 'wake' && !_disposed && _session != null) {
-          _wakeDriven = true;
-          await _tick();
-        }
-      });
+    if (Platform.isAndroid && !_wakeHandlerInstalled) {
+      _wakeHandlerInstalled = true;
+      _wakeChannel.setMethodCallHandler(_dispatchWake);
     }
+  }
+
+  // Android routes each wake by its session, so several controllers can be
+  // live at once (desktop tabs) and disposing one does not deafen the rest.
+  static bool _wakeHandlerInstalled = false;
+  static final _wakeTargets = <int, RdpSessionController>{};
+
+  static Future<void> _dispatchWake(MethodCall call) async {
+    final session = call.arguments;
+    if (session is! int) return;
+    final target = _wakeTargets[session];
+    if (target == null || target._disposed) return;
+    final live = target._session;
+    if (live == null) return;
+    switch (call.method) {
+      case 'wake':
+        target._wakeDriven = true;
+        await target._tick();
+      case 'pictureLost':
+        target._pictureLost(live);
+    }
+  }
+
+  /// The platform dropped this session's picture on its own (Android: the
+  /// Activity holding its view went away while the session lived on). Forget
+  /// it and ask again on the next tick, as for the first frame.
+  void _pictureLost(Pointer<RdpSession> session) {
+    if (_session != session) return;
+    _direct = false;
+    _textureId = null;
+    _videoRect = null;
+    _videoSource = null;
+    _videoPixelRatio = null;
+    _lastSerial = 0;
+    notifyListeners();
+    unawaited(_tick());
   }
 
   final RdpBindings _bindings;
@@ -579,6 +611,7 @@ class RdpSessionController extends SessionSurface {
       return;
     }
     _session = session;
+    _wakeTargets[session.address] = this;
     _sessionOwner = owner;
     _direct = preparedDirect;
     _graphics = graphics;
@@ -1007,6 +1040,9 @@ class RdpSessionController extends SessionSurface {
     _clipboardPoll = null;
     final session = _session;
     _session = null;
+    if (session != null && _wakeTargets[session.address] == this) {
+      _wakeTargets.remove(session.address);
+    }
     final owner = _sessionOwner;
     _sessionOwner = null;
     final graphics = _graphics;
@@ -1080,7 +1116,6 @@ class RdpSessionController extends SessionSurface {
     _nativeLifecycle = null;
     performance.dispose();
     _disposed = true;
-    if (Platform.isAndroid) _wakeChannel.setMethodCallHandler(null);
     unawaited(disconnect());
     calloc
       ..free(_dataOut)

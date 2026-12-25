@@ -304,19 +304,28 @@ class SessionViewState extends State<SessionView>
     _cursor = Offset(_view.remote.width / 2, _view.remote.height / 2);
   }
 
+  void _onControllerChanged() {
+    if (_directTouch.usingTouchChannel && !widget.controller.canTouch) {
+      _directTouch.abandon();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.controller.addListener(_onControllerChanged);
   }
 
   @override
   void didUpdateWidget(SessionView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
       _directTouch.abandon(
         sink: _DirectTouchPointerSink(() => oldWidget.controller),
       );
+      widget.controller.addListener(_onControllerChanged);
       _touch.abandon(
         releaseButton: (flag) => oldWidget.controller.sendPointerWithoutCursor(
           _cursor.dx.floor(),
@@ -382,6 +391,7 @@ class SessionViewState extends State<SessionView>
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
     _setRawKeyboard(false);
     _longPress?.cancel();
     releaseInput();
@@ -1001,6 +1011,27 @@ class _DirectTouchPointerSink implements DirectTouchSink {
   _DirectTouchPointerSink(this._controller);
 
   final SessionSurface Function() _controller;
+
+  @override
+  bool get canTouch => _controller().canTouch;
+
+  @override
+  void sendTouch(int pointerId, TouchAction action, Offset position) {
+    final x = position.dx.floor();
+    final y = position.dy.floor();
+    AgentTrace.log('input.touchContact', {
+      'pointer': pointerId,
+      'action': action.name,
+      'x': x,
+      'y': y,
+    });
+    _controller().sendTouch(
+      pointerId: pointerId,
+      action: action,
+      x: x,
+      y: y,
+    );
+  }
 
   @override
   void moveTo(Offset position) {

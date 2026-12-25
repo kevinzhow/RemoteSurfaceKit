@@ -952,16 +952,19 @@ class RdpSessionController extends SessionSurface {
   void resetCadence() => cadence.reset();
 
   @override
-  void sendPointer(int x, int y, int flags, {bool moveCursor = true}) {
+  void sendPointer(int x, int y, int flags) =>
+      _sendPointer(x, y, flags, moveCursor: true);
+
+  @override
+  void sendPointerWithoutCursor(int x, int y, int flags) =>
+      _sendPointer(x, y, flags, moveCursor: false);
+
+  void _sendPointer(int x, int y, int flags, {required bool moveCursor}) {
     cadence.input(_cadenceNow);
     if (moveCursor) _cursor.move(ui.Offset(x.toDouble(), y.toDouble()));
     final session = _session;
     if (session != null) _bindings.sendPointer(session, x, y, flags);
   }
-
-  @override
-  void sendPointerWithoutCursor(int x, int y, int flags) =>
-      sendPointer(x, y, flags, moveCursor: false);
 
   @override
   void sendScancode(int scancode, bool down) {

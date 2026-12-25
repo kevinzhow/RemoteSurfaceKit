@@ -275,10 +275,10 @@ class DirectTouchDispatcher {
     _release(view.toRemote(event.localPosition, clamp: true) ?? _lastRemote);
   }
 
-  void abandon() {
+  void abandon({DirectTouchSink? sink}) {
     if (_primaryPointer == null) return;
     _primaryPointer = null;
-    sink.setButton(_lastRemote, PointerFlags.button1, false);
+    (sink ?? this.sink).setButton(_lastRemote, PointerFlags.button1, false);
   }
 
   void _release(Offset position) {
@@ -298,10 +298,12 @@ class DirectTouchDispatcher {
 /// gesture to pinch or pan.
 ///
 /// A finger is not a mouse: it has no buttons, no hover, and it hides what it is
-/// pointing at. The two [PointerMode] values are the two established answers.
-/// Gestures shared by both modes are a two-finger drag to scroll and, where the
-/// picture is a viewport the user can magnify, pinch to zoom; the modes differ
-/// in what one finger does.
+/// pointing at. [PointerMode.touch] and [PointerMode.trackpad] translate
+/// touches into pointer gestures here; [PointerMode.directTouch] bypasses this
+/// translator via [DirectTouchDispatcher].
+/// Gestures shared by both translated modes are a two-finger drag to scroll
+/// and, where the picture is a viewport the user can magnify, pinch to zoom;
+/// the modes differ in what one finger does.
 ///
 /// The buttons a finger cannot press come from how many fingers tapped: one
 /// is a click, two is a double-click, three the middle button, and a press
@@ -387,7 +389,7 @@ class TouchGestureTranslator {
 
   void down(PointerDownEvent event) {
     final view = _view;
-    if (view == null) return;
+    if (view == null || _mode == PointerMode.directTouch) return;
     _touches[event.pointer] = _Touch(event.localPosition);
     _peak = math.max(_peak, _touches.length);
 
@@ -437,6 +439,7 @@ class TouchGestureTranslator {
   }
 
   void move(PointerMoveEvent event) {
+    if (_mode == PointerMode.directTouch) return;
     final view = _view;
     final touch = _touches[event.pointer];
     if (view == null || touch == null) return;
@@ -493,7 +496,9 @@ class TouchGestureTranslator {
   void up(PointerUpEvent event) {
     final view = _view;
     final touch = _touches.remove(event.pointer);
-    if (view == null || touch == null) return;
+    if (view == null || touch == null || _mode == PointerMode.directTouch) {
+      return;
+    }
     if (_touches.isNotEmpty) return;
 
     // Lifting the last finger of a pinch, a scroll or a three-finger tap is
@@ -541,7 +546,13 @@ class TouchGestureTranslator {
   /// Called on a timer by the view; a press that has not moved becomes a right
   /// click, which is the only way a finger can produce one in touch mode.
   void longPressElapsed() {
-    if (_touches.length != 1 || _moved || _dragging || _longPressFired) return;
+    if (_mode == PointerMode.directTouch ||
+        _touches.length != 1 ||
+        _moved ||
+        _dragging ||
+        _longPressFired) {
+      return;
+    }
     _longPressFired = true;
     _click(PointerFlags.button2);
   }

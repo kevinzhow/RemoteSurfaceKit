@@ -94,6 +94,22 @@ class _RecordingDirectTouchSink implements DirectTouchSink {
   }
 }
 
+class _RecordingPointerSink implements RemotePointerSink {
+  final List<String> events = [];
+
+  @override
+  void moveTo(Offset position) => events.add('move:$position');
+
+  @override
+  void setButton(int flag, bool down) => events.add('button:$flag:$down');
+
+  @override
+  void wheel(int packet) => events.add('wheel:$packet');
+
+  @override
+  void setView({double? zoom, Offset? pan}) => events.add('view:$zoom:$pan');
+}
+
 Widget _wrapSessionView({
   required SessionSurface controller,
   required PointerMode pointerMode,
@@ -542,15 +558,6 @@ void main() {
         expect(controller.debugCursor.localMoves, 0);
         expect(controller.debugCursor.position, isNull);
 
-        controller.sendPointer(
-          150,
-          250,
-          PointerFlags.move,
-          moveCursor: false,
-        );
-        expect(controller.debugCursor.localMoves, 0);
-        expect(controller.debugCursor.position, isNull);
-
         controller.sendPointer(300, 400, PointerFlags.move);
         expect(controller.debugCursor.localMoves, 1);
         expect(controller.debugCursor.position, const Offset(300, 400));
@@ -579,7 +586,7 @@ void main() {
         );
         expect(find.byType(RemoteCursorOverlay), findsOneWidget);
 
-        // showCursor: false suppresses RemoteCursorOverlay in touch.
+        // showCursor: false suppresses RemoteCursorOverlay and cursor.move in touch.
         await tester.pumpWidget(
           _wrapSessionView(
             controller: surface,
@@ -588,8 +595,15 @@ void main() {
           ),
         );
         expect(find.byType(RemoteCursorOverlay), findsNothing);
+        final hiddenTouch = await tester.startGesture(
+          const Offset(100, 50),
+          kind: PointerDeviceKind.touch,
+        );
+        await hiddenTouch.up();
+        await tester.pump();
+        expect(surface.cursor!.localMoves, 0);
 
-        // showCursor: false suppresses RemoteCursorOverlay in trackpad.
+        // showCursor: false suppresses RemoteCursorOverlay and cursor.move in trackpad.
         await tester.pumpWidget(
           _wrapSessionView(
             controller: surface,
@@ -598,8 +612,16 @@ void main() {
           ),
         );
         expect(find.byType(RemoteCursorOverlay), findsNothing);
+        final hiddenTrackpad = await tester.startGesture(
+          const Offset(100, 50),
+          kind: PointerDeviceKind.touch,
+        );
+        await hiddenTrackpad.moveBy(const Offset(20, 0));
+        await hiddenTrackpad.up();
+        await tester.pump();
+        expect(surface.cursor!.localMoves, 0);
 
-        // Touch/trackpad default (showCursor: null) mounts RemoteCursorOverlay.
+        // Touch and trackpad defaults (showCursor: null) mount RemoteCursorOverlay.
         await tester.pumpWidget(
           _wrapSessionView(
             controller: surface,
@@ -607,6 +629,126 @@ void main() {
           ),
         );
         expect(find.byType(RemoteCursorOverlay), findsOneWidget);
+
+        await tester.pumpWidget(
+          _wrapSessionView(
+            controller: surface,
+            pointerMode: PointerMode.trackpad,
+          ),
+        );
+        expect(find.byType(RemoteCursorOverlay), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'swapping controller while directTouch is held releases BUTTON1 on the previous controller',
+      (tester) async {
+        final first = _FakeSessionSurface();
+        final second = _FakeSessionSurface();
+        addTearDown(first.dispose);
+        addTearDown(second.dispose);
+
+        await tester.pumpWidget(
+          _wrapSessionView(
+            controller: first,
+            pointerMode: PointerMode.directTouch,
+            zoomable: false,
+          ),
+        );
+
+        final gesture = await tester.startGesture(
+          const Offset(100, 50),
+          kind: PointerDeviceKind.touch,
+        );
+        await tester.pump();
+        expect(first.packets.last.flags, PointerFlags.button1 | PointerFlags.down);
+
+        await tester.pumpWidget(
+          _wrapSessionView(
+            controller: second,
+            pointerMode: PointerMode.directTouch,
+            zoomable: false,
+          ),
+        );
+
+        expect(first.packets.last.flags, PointerFlags.button1);
+        expect(second.packets, isEmpty);
+
+        await gesture.up();
+        await tester.pump();
+        expect(second.packets, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'directTouch with showCursor: true clears an earlier mouse cursor on touch down',
+      (tester) async {
+        final surface = _FakeSessionSurface();
+        addTearDown(surface.dispose);
+
+        await tester.pumpWidget(
+          _wrapSessionView(
+            controller: surface,
+            pointerMode: PointerMode.directTouch,
+            showCursor: true,
+          ),
+        );
+
+        final mouse = await tester.startGesture(
+          const Offset(100, 50),
+          kind: PointerDeviceKind.mouse,
+          buttons: kPrimaryMouseButton,
+        );
+        await mouse.up();
+        await tester.pump();
+        expect(surface.cursor!.position, const Offset(200, 100));
+
+        final touch = await tester.startGesture(
+          const Offset(150, 75),
+          kind: PointerDeviceKind.touch,
+        );
+        await tester.pump();
+        expect(surface.cursor!.position, isNull);
+        await touch.up();
+        await tester.pump();
+      },
+    );
+
+    test(
+      'TouchGestureTranslator ignores events when configured with PointerMode.directTouch',
+      () {
+        final sink = _RecordingPointerSink();
+        final translator = TouchGestureTranslator(sink: sink);
+        const view = RemoteViewport(
+          box: Size(400, 200),
+          remote: Size(800, 400),
+          zoom: 1,
+          pan: Offset.zero,
+        );
+        translator.update(view: view, mode: PointerMode.directTouch);
+        translator.down(
+          const PointerDownEvent(
+            pointer: 1,
+            position: Offset(100, 50),
+            kind: PointerDeviceKind.touch,
+          ),
+        );
+        translator.move(
+          const PointerMoveEvent(
+            pointer: 1,
+            position: Offset(140, 80),
+            kind: PointerDeviceKind.touch,
+          ),
+        );
+        translator.longPressElapsed();
+        translator.up(
+          const PointerUpEvent(
+            pointer: 1,
+            position: Offset(140, 80),
+            kind: PointerDeviceKind.touch,
+          ),
+        );
+        expect(sink.events, isEmpty);
       },
     );
 

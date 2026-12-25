@@ -91,7 +91,7 @@ class SessionViewState extends State<SessionView>
 
   late final _touch = TouchGestureTranslator(sink: this);
   late final _directTouch = DirectTouchDispatcher(
-    sink: _DirectTouchPointerSink(this),
+    sink: _DirectTouchPointerSink(() => widget.controller),
   );
   Timer? _longPress;
 
@@ -313,10 +313,37 @@ class SessionViewState extends State<SessionView>
   @override
   void didUpdateWidget(SessionView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.pointerMode != widget.pointerMode) {
+    if (oldWidget.controller != widget.controller) {
+      _directTouch.abandon(
+        sink: _DirectTouchPointerSink(() => oldWidget.controller),
+      );
+      _touch.abandon();
+      _longPress?.cancel();
+      for (final code in _pressedKeys.values) {
+        oldWidget.controller.sendScancode(code, false);
+      }
+      _pressedKeys.clear();
+      if (_buttons != 0) {
+        for (final entry in kRemoteButtons.entries) {
+          if (_buttons & entry.key != 0) {
+            oldWidget.controller.sendPointerWithoutCursor(
+              _cursor.dx.floor(),
+              _cursor.dy.floor(),
+              entry.value,
+            );
+          }
+        }
+        _buttons = 0;
+      }
+      _mousePointer = null;
+      _cursorPlaced = false;
+    } else if (oldWidget.pointerMode != widget.pointerMode) {
       _directTouch.abandon();
       _touch.abandon();
       _longPress?.cancel();
+      if (oldWidget.pointerMode == PointerMode.directTouch) {
+        _cursorPlaced = false;
+      }
     }
   }
 
@@ -579,6 +606,9 @@ class SessionViewState extends State<SessionView>
     if (widget.canRequestFocus) _setRawKeyboard(true);
     if (event.kind == PointerDeviceKind.touch &&
         widget.pointerMode == PointerMode.directTouch) {
+      if (widget.effectiveShowCursor) {
+        widget.controller.cursor?.leave();
+      }
       AgentTrace.log('input.touchDown', {
         'pointer': event.pointer,
         'x': event.localPosition.dx.round(),
@@ -958,13 +988,13 @@ class _ClearPainter extends CustomPainter {
 }
 
 class _DirectTouchPointerSink implements DirectTouchSink {
-  _DirectTouchPointerSink(this._state);
+  _DirectTouchPointerSink(this._controller);
 
-  final SessionViewState _state;
+  final SessionSurface Function() _controller;
 
   @override
   void moveTo(Offset position) {
-    _state.widget.controller.sendPointerWithoutCursor(
+    _controller().sendPointerWithoutCursor(
       position.dx.floor(),
       position.dy.floor(),
       PointerFlags.move,
@@ -981,7 +1011,7 @@ class _DirectTouchPointerSink implements DirectTouchSink {
       'flag': flag,
       'down': down,
     });
-    _state.widget.controller.sendPointerWithoutCursor(
+    _controller().sendPointerWithoutCursor(
       x,
       y,
       flag | (down ? PointerFlags.down : 0),

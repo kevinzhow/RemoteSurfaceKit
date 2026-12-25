@@ -47,6 +47,10 @@ enum PointerMode {
   /// The finger is a trackpad: dragging moves the cursor from where it already
   /// is, so the target stays visible and small controls are reachable.
   trackpad,
+
+  /// Direct touchscreen input: sends absolute touch presses immediately without
+  /// gesture emulation or a local mouse cursor.
+  directTouch,
 }
 
 /// When a decoded frame is handed to the display.

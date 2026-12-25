@@ -220,6 +220,75 @@ abstract class RemotePointerSink {
   void setView({double? zoom, Offset? pan});
 }
 
+/// Sink for direct touchscreen contacts without gesture translation or local
+/// cursor updates.
+abstract class DirectTouchSink {
+  /// Moves the active contact to [position] in remote pixels.
+  void moveTo(Offset position);
+
+  /// Presses or releases one of [kRemoteButtons]' values at [position] in
+  /// remote pixels.
+  void setButton(Offset position, int flag, bool down);
+}
+
+/// Dispatches direct touchscreen contacts straight to the remote pointer
+/// channel with zero slop deadzone and no local gesture emulation.
+///
+/// Kept separate from [TouchGestureTranslator] so future multi-touch transport
+/// support (such as MS-RDPEI per-contact tracking) can extend this layer
+/// without rewriting `SessionView`.
+class DirectTouchDispatcher {
+  DirectTouchDispatcher({required this.sink});
+
+  final DirectTouchSink sink;
+
+  int? _primaryPointer;
+  Offset _lastRemote = Offset.zero;
+
+  bool get active => _primaryPointer != null;
+
+  void down(PointerDownEvent event, RemoteViewport view) {
+    if (_primaryPointer != null) return;
+    final p = view.toRemote(event.localPosition);
+    if (p == null) return;
+    _primaryPointer = event.pointer;
+    _lastRemote = p;
+    sink.moveTo(p);
+    sink.setButton(p, PointerFlags.button1, true);
+  }
+
+  void move(PointerMoveEvent event, RemoteViewport view) {
+    if (event.pointer != _primaryPointer) return;
+    final p = view.toRemote(event.localPosition, clamp: true);
+    if (p == null) return;
+    _lastRemote = p;
+    sink.moveTo(p);
+  }
+
+  void up(PointerUpEvent event, RemoteViewport view) {
+    if (event.pointer != _primaryPointer) return;
+    _release(view.toRemote(event.localPosition, clamp: true) ?? _lastRemote);
+  }
+
+  void cancel(PointerCancelEvent event, RemoteViewport view) {
+    if (event.pointer != _primaryPointer) return;
+    _release(view.toRemote(event.localPosition, clamp: true) ?? _lastRemote);
+  }
+
+  void abandon() {
+    if (_primaryPointer == null) return;
+    _primaryPointer = null;
+    sink.setButton(_lastRemote, PointerFlags.button1, false);
+  }
+
+  void _release(Offset position) {
+    _primaryPointer = null;
+    _lastRemote = position;
+    sink.moveTo(position);
+    sink.setButton(position, PointerFlags.button1, false);
+  }
+}
+
 /// Translates finger input into remote pointer events.
 ///
 /// InteractiveViewer is the wrong owner: it applies scale and pan together,
@@ -416,6 +485,8 @@ class TouchGestureTranslator {
             pan: view.clampPan(view.pan + (touch.current - previous)),
           );
         }
+      case PointerMode.directTouch:
+        return;
     }
   }
 

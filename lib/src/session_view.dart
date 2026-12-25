@@ -317,7 +317,13 @@ class SessionViewState extends State<SessionView>
       _directTouch.abandon(
         sink: _DirectTouchPointerSink(() => oldWidget.controller),
       );
-      _touch.abandon();
+      _touch.abandon(
+        releaseButton: (flag) => oldWidget.controller.sendPointerWithoutCursor(
+          _cursor.dx.floor(),
+          _cursor.dy.floor(),
+          flag,
+        ),
+      );
       _longPress?.cancel();
       for (final code in _pressedKeys.values) {
         oldWidget.controller.sendScancode(code, false);
@@ -336,6 +342,10 @@ class SessionViewState extends State<SessionView>
         _buttons = 0;
       }
       _mousePointer = null;
+      _trackpadPointer = null;
+      _trackpadPosition = null;
+      _trackpadRemainder = Offset.zero;
+      _trackpadPinching = false;
       _cursorPlaced = false;
     } else if (oldWidget.pointerMode != widget.pointerMode) {
       _directTouch.abandon();

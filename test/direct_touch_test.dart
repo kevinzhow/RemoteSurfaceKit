@@ -681,6 +681,53 @@ void main() {
     );
 
     testWidgets(
+      'swapping controller mid-drag in PointerMode.touch releases BUTTON1 on the previous controller',
+      (tester) async {
+        final first = _FakeSessionSurface();
+        final second = _FakeSessionSurface();
+        addTearDown(first.dispose);
+        addTearDown(second.dispose);
+
+        await tester.pumpWidget(
+          _wrapSessionView(
+            controller: first,
+            pointerMode: PointerMode.touch,
+            zoomable: false,
+          ),
+        );
+
+        final gesture = await tester.startGesture(
+          const Offset(100, 50),
+          kind: PointerDeviceKind.touch,
+        );
+        await gesture.moveBy(const Offset(30, 0));
+        await tester.pump();
+        expect(
+          first.packets.any(
+            (p) => p.flags == (PointerFlags.button1 | PointerFlags.down),
+          ),
+          isTrue,
+        );
+
+        await tester.pumpWidget(
+          _wrapSessionView(
+            controller: second,
+            pointerMode: PointerMode.touch,
+            zoomable: false,
+          ),
+        );
+
+        expect(first.packets.last.flags, PointerFlags.button1);
+        expect(second.packets, isEmpty);
+        expect(second.cursor!.localMoves, 0);
+
+        await gesture.up();
+        await tester.pump();
+        expect(second.packets, isEmpty);
+      },
+    );
+
+    testWidgets(
       'directTouch with showCursor: true clears an earlier mouse cursor on touch down',
       (tester) async {
         final surface = _FakeSessionSurface();

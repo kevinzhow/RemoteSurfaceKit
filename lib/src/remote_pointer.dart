@@ -527,9 +527,9 @@ class TouchGestureTranslator {
   /// Drops every finger and anything held for them. Used when something else
   /// takes the pointer, such as the desk carrying out a window move; the
   /// touches that follow start clean.
-  void abandon() {
+  void abandon({void Function(int flag)? releaseButton}) {
     _touches.clear();
-    _cancelOneFinger();
+    _cancelOneFinger(releaseButton: releaseButton);
     _multi = false;
     _reset();
   }
@@ -653,8 +653,14 @@ class TouchGestureTranslator {
     sink.setButton(flag, false);
   }
 
-  void _cancelOneFinger() {
-    if (_dragging || _pressDrag) sink.setButton(PointerFlags.button1, false);
+  void _cancelOneFinger({void Function(int flag)? releaseButton}) {
+    if (_dragging || _pressDrag) {
+      if (releaseButton != null) {
+        releaseButton(PointerFlags.button1);
+      } else {
+        sink.setButton(PointerFlags.button1, false);
+      }
+    }
     _dragging = false;
     _pressDrag = false;
     _panning = false;

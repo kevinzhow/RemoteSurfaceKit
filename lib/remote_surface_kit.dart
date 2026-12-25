@@ -4,7 +4,8 @@ library;
 
 export 'src/agent/trace.dart' show AgentTrace;
 export 'src/audio_native.dart' show NativeAudio;
-export 'src/bindings.dart' show PointerFlags, RdpBindings, RdpSession, RdpState;
+export 'src/bindings.dart'
+    show PointerFlags, RdpBindings, RdpSession, RdpState, TouchAction;
 export 'src/cadence.dart';
 export 'src/certificate_trust.dart';
 export 'src/clipboard_mirror.dart';

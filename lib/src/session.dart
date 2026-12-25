@@ -292,6 +292,7 @@ class RdpSessionController extends SessionSurface {
     ..._clipboardMirror.status,
   };
   bool _lastCanResize = false;
+  bool _lastCanTouch = false;
   final _frameRate = FrameRateCounter();
   final _clock = Stopwatch()..start();
 
@@ -385,6 +386,15 @@ class RdpSessionController extends SessionSurface {
   bool get canResize {
     final session = _session;
     return session != null && _bindings.canResize(session) != 0;
+  }
+
+  /// Whether the server opened the MS-RDPEI multi-touch input channel.
+  @override
+  bool get canTouch {
+    final session = _session;
+    return session != null &&
+        _state == RdpState.connected &&
+        _bindings.canTouch(session);
   }
 
   /// Whether the two clipboards are mirrored while connected. Off, text only
@@ -730,6 +740,11 @@ class RdpSessionController extends SessionSurface {
       _lastCanResize = resizeSupported;
       notifyListeners();
     }
+    final touchSupported = canTouch;
+    if (touchSupported != _lastCanTouch) {
+      _lastCanTouch = touchSupported;
+      notifyListeners();
+    }
 
     // Only the geometry and the frame counter are read here. The pixels are
     // consumed by the platform texture natively; on the Linux zero-copy path
@@ -992,6 +1007,20 @@ class RdpSessionController extends SessionSurface {
   void sendPointerWithoutCursor(int x, int y, int flags) =>
       _sendPointer(x, y, flags, moveCursor: false);
 
+  @override
+  void sendTouch({
+    required int pointerId,
+    required TouchAction action,
+    required int x,
+    required int y,
+  }) {
+    cadence.input(_cadenceNow);
+    final session = _session;
+    if (session != null) {
+      _bindings.sendTouch(session, pointerId, action, x, y);
+    }
+  }
+
   void _sendPointer(int x, int y, int flags, {required bool moveCursor}) {
     cadence.input(_cadenceNow);
     if (moveCursor) _cursor.move(ui.Offset(x.toDouble(), y.toDouble()));
@@ -1066,6 +1095,7 @@ class RdpSessionController extends SessionSurface {
     _height = 0;
     _requestedSize = null;
     _lastCanResize = false;
+    _lastCanTouch = false;
     _lastSerial = 0;
     _frameRate.reset();
     _fps = 0;

@@ -80,7 +80,7 @@ class _StubBindings implements RdpBindings {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _RecordingDirectTouchSink implements DirectTouchSink {
+class _RecordingDirectTouchSink extends DirectTouchSink {
   final List<({String op, Offset position, int? flag, bool? down})> events = [];
 
   @override

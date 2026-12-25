@@ -51,6 +51,73 @@ final class RdpConnectOptions extends Struct {
 /// Mirrors enum RdpState in rdp_bridge.h.
 enum RdpState { idle, connecting, connected, error, closed }
 
+enum TouchAction {
+  down(0),
+  up(1),
+  move(2),
+  cancel(3);
+
+  const TouchAction(this.wireValue);
+  final int wireValue;
+}
+
+class RdpTouchBindings {
+  factory RdpTouchBindings(DynamicLibrary lib) =>
+      RdpTouchBindings.fromFunctions(
+        canTouch: _lookupOptional(
+          lib,
+          'rdp_session_can_touch',
+          (symbol) => lib.lookupFunction<
+            Int32 Function(Pointer<RdpSession>),
+            int Function(Pointer<RdpSession>)
+          >(symbol),
+        ),
+        sendTouch: _lookupOptional(
+          lib,
+          'rdp_session_send_touch',
+          (symbol) => lib.lookupFunction<
+            Void Function(Pointer<RdpSession>, Int32, Int32, Int32, Int32),
+            void Function(Pointer<RdpSession>, int, int, int, int)
+          >(symbol),
+        ),
+      );
+
+  RdpTouchBindings.fromFunctions({
+    int Function(Pointer<RdpSession>)? canTouch,
+    void Function(Pointer<RdpSession>, int, int, int, int)? sendTouch,
+  }) : _canTouch = canTouch != null && sendTouch != null ? canTouch : null,
+       _sendTouch = canTouch != null && sendTouch != null ? sendTouch : null;
+
+  final int Function(Pointer<RdpSession>)? _canTouch;
+  final void Function(Pointer<RdpSession>, int, int, int, int)? _sendTouch;
+
+  bool canTouch(Pointer<RdpSession> session) =>
+      _canTouch != null && _canTouch(session) != 0;
+
+  void sendTouch(
+    Pointer<RdpSession> session,
+    int pointerId,
+    TouchAction action,
+    int x,
+    int y,
+  ) {
+    _sendTouch?.call(session, pointerId, action.wireValue, x, y);
+  }
+
+  static F? _lookupOptional<F extends Function>(
+    DynamicLibrary lib,
+    String symbol,
+    F Function(String) resolve,
+  ) {
+    if (!lib.providesSymbol(symbol)) return null;
+    try {
+      return resolve(symbol);
+    } on ArgumentError {
+      return null;
+    }
+  }
+}
+
 /// Mirrors enum RdpPointerFlags; these are RDP wire values, not FreeRDP internals.
 abstract final class PointerFlags {
   static const move = 0x0800;
@@ -111,6 +178,7 @@ class RdpBindings {
 
   RdpBindings(DynamicLibrary lib)
     : library = lib,
+      _touch = RdpTouchBindings(lib),
       create = lib
           .lookupFunction<
             Pointer<RdpSession> Function(),
@@ -259,6 +327,7 @@ class RdpBindings {
           >('rdp_usb_reattach');
 
   final DynamicLibrary library;
+  final RdpTouchBindings _touch;
   final Pointer<RdpSession> Function() create;
   final void Function(Pointer<Utf8>) setHomeDirectory;
   final void Function(Pointer<RdpSession>) destroy;
@@ -314,6 +383,18 @@ class RdpBindings {
 
   /// The decoder a live session actually uses, e.g. "VA-API (renderD129)".
   final Pointer<Utf8> Function(Pointer<RdpSession>) sessionVideoDecoder;
+
+  /// Whether the session's MS-RDPEI multi-touch channel is open.
+  bool canTouch(Pointer<RdpSession> session) => _touch.canTouch(session);
+
+  /// Sends one MS-RDPEI touch contact event; no-op on older bridge binaries.
+  void sendTouch(
+    Pointer<RdpSession> session,
+    int pointerId,
+    TouchAction action,
+    int x,
+    int y,
+  ) => _touch.sendTouch(session, pointerId, action, x, y);
 
   static RdpBindings? _instance;
   static String? _configuredLibraryPath;

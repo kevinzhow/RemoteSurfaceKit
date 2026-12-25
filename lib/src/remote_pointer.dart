@@ -223,6 +223,12 @@ abstract class RemotePointerSink {
 /// Sink for direct touchscreen contacts without gesture translation or local
 /// cursor updates.
 abstract class DirectTouchSink {
+  /// Whether the remote session accepts multi-touch contacts over MS-RDPEI.
+  bool get canTouch => false;
+
+  /// Sends one MS-RDPEI contact event at [position] in remote pixels.
+  void sendTouch(int pointerId, TouchAction action, Offset position) {}
+
   /// Moves the active contact to [position] in remote pixels.
   void moveTo(Offset position);
 
@@ -231,61 +237,171 @@ abstract class DirectTouchSink {
   void setButton(Offset position, int flag, bool down);
 }
 
-/// Dispatches direct touchscreen contacts straight to the remote pointer
-/// channel with zero slop deadzone and no local gesture emulation.
+sealed class _DirectTouchState {
+  const _DirectTouchState();
+}
+
+final class _DirectTouchIdle extends _DirectTouchState {
+  const _DirectTouchIdle();
+}
+
+final class _DirectTouchPointer extends _DirectTouchState {
+  _DirectTouchPointer(this.pointer, this.lastRemote);
+
+  final int pointer;
+  Offset lastRemote;
+}
+
+final class _DirectTouchRdpei extends _DirectTouchState {
+  _DirectTouchRdpei(this.contacts);
+
+  final Map<int, Offset> contacts;
+}
+
+/// Dispatches direct touchscreen contacts straight to the remote input channel
+/// with zero slop deadzone and no local gesture emulation.
 ///
-/// Kept separate from [TouchGestureTranslator] so future multi-touch transport
-/// support (such as MS-RDPEI per-contact tracking) can extend this layer
-/// without rewriting `SessionView`.
+/// Uses MS-RDPEI multi-touch (up to [maxContacts] simultaneous contacts) when
+/// [DirectTouchSink.canTouch] is true, and falls back to primary-contact
+/// pointer emulation otherwise.
 class DirectTouchDispatcher {
   DirectTouchDispatcher({required this.sink});
 
+  static const maxContacts = 10;
+
   final DirectTouchSink sink;
 
-  int? _primaryPointer;
-  Offset _lastRemote = Offset.zero;
+  _DirectTouchState _state = const _DirectTouchIdle();
 
-  bool get active => _primaryPointer != null;
+  bool get active => _state is! _DirectTouchIdle;
+  bool get usingTouchChannel => _state is _DirectTouchRdpei;
+  int get activeContactCount => switch (_state) {
+    _DirectTouchIdle() => 0,
+    _DirectTouchPointer() => 1,
+    _DirectTouchRdpei(:final contacts) => contacts.length,
+  };
 
   void down(PointerDownEvent event, RemoteViewport view) {
-    if (_primaryPointer != null) return;
     final p = view.toRemote(event.localPosition);
     if (p == null) return;
-    _primaryPointer = event.pointer;
-    _lastRemote = p;
-    sink.moveTo(p);
-    sink.setButton(p, PointerFlags.button1, true);
+    switch (_state) {
+      case _DirectTouchIdle():
+        if (sink.canTouch) {
+          _state = _DirectTouchRdpei({event.pointer: p});
+          sink.sendTouch(event.pointer, TouchAction.down, p);
+        } else {
+          _startPointer(event.pointer, p);
+        }
+      case _DirectTouchPointer():
+        return;
+      case _DirectTouchRdpei(:final contacts):
+        if (!sink.canTouch) {
+          abandon();
+          _startPointer(event.pointer, p);
+          return;
+        }
+        if (contacts.containsKey(event.pointer) ||
+            contacts.length >= maxContacts) {
+          return;
+        }
+        contacts[event.pointer] = p;
+        sink.sendTouch(event.pointer, TouchAction.down, p);
+    }
   }
 
   void move(PointerMoveEvent event, RemoteViewport view) {
-    if (event.pointer != _primaryPointer) return;
-    final p = view.toRemote(event.localPosition, clamp: true);
-    if (p == null) return;
-    _lastRemote = p;
-    sink.moveTo(p);
+    switch (_state) {
+      case _DirectTouchIdle():
+        return;
+      case final _DirectTouchPointer state:
+        if (event.pointer != state.pointer) return;
+        final p = view.toRemote(event.localPosition, clamp: true);
+        if (p == null) return;
+        state.lastRemote = p;
+        sink.moveTo(p);
+      case _DirectTouchRdpei(:final contacts):
+        if (!contacts.containsKey(event.pointer)) return;
+        if (!sink.canTouch) {
+          abandon();
+          return;
+        }
+        final p = view.toRemote(event.localPosition, clamp: true);
+        if (p == null) return;
+        contacts[event.pointer] = p;
+        sink.sendTouch(event.pointer, TouchAction.move, p);
+    }
   }
 
-  void up(PointerUpEvent event, RemoteViewport view) {
-    if (event.pointer != _primaryPointer) return;
-    _release(view.toRemote(event.localPosition, clamp: true) ?? _lastRemote);
-  }
+  void up(PointerUpEvent event, RemoteViewport view) =>
+      _end(event.pointer, event.localPosition, view, rdpeiAction: TouchAction.up);
 
-  void cancel(PointerCancelEvent event, RemoteViewport view) {
-    if (event.pointer != _primaryPointer) return;
-    _release(view.toRemote(event.localPosition, clamp: true) ?? _lastRemote);
+  void cancel(PointerCancelEvent event, RemoteViewport view) => _end(
+    event.pointer,
+    event.localPosition,
+    view,
+    rdpeiAction: TouchAction.cancel,
+  );
+
+  void _end(
+    int pointer,
+    Offset localPosition,
+    RemoteViewport view, {
+    required TouchAction rdpeiAction,
+  }) {
+    switch (_state) {
+      case _DirectTouchIdle():
+        return;
+      case final _DirectTouchPointer state:
+        if (pointer != state.pointer) return;
+        final p = view.toRemote(localPosition, clamp: true) ?? state.lastRemote;
+        _state = const _DirectTouchIdle();
+        sink.moveTo(p);
+        sink.setButton(p, PointerFlags.button1, false);
+      case _DirectTouchRdpei(:final contacts):
+        final prev = contacts.remove(pointer);
+        if (prev == null) return;
+        final p = view.toRemote(localPosition, clamp: true) ?? prev;
+        if (sink.canTouch) {
+          if (contacts.isEmpty) _state = const _DirectTouchIdle();
+          sink.sendTouch(pointer, rdpeiAction, p);
+        } else {
+          final remaining = _drainContacts(contacts);
+          sink.sendTouch(pointer, TouchAction.cancel, p);
+          for (final entry in remaining) {
+            sink.sendTouch(entry.key, TouchAction.cancel, entry.value);
+          }
+        }
+    }
   }
 
   void abandon({DirectTouchSink? sink}) {
-    if (_primaryPointer == null) return;
-    _primaryPointer = null;
-    (sink ?? this.sink).setButton(_lastRemote, PointerFlags.button1, false);
+    final target = sink ?? this.sink;
+    switch (_state) {
+      case _DirectTouchIdle():
+        return;
+      case _DirectTouchPointer(:final lastRemote):
+        _state = const _DirectTouchIdle();
+        target.setButton(lastRemote, PointerFlags.button1, false);
+      case _DirectTouchRdpei(:final contacts):
+        final entries = _drainContacts(contacts);
+        for (final entry in entries) {
+          target.sendTouch(entry.key, TouchAction.cancel, entry.value);
+        }
+    }
   }
 
-  void _release(Offset position) {
-    _primaryPointer = null;
-    _lastRemote = position;
+  void _startPointer(int pointer, Offset position) {
+    _state = _DirectTouchPointer(pointer, position);
     sink.moveTo(position);
-    sink.setButton(position, PointerFlags.button1, false);
+    sink.setButton(position, PointerFlags.button1, true);
+  }
+
+  List<MapEntry<int, Offset>> _drainContacts(Map<int, Offset> contacts) {
+    final ids = contacts.keys.toList()..sort();
+    final entries = [for (final id in ids) MapEntry(id, contacts[id]!)];
+    contacts.clear();
+    _state = const _DirectTouchIdle();
+    return entries;
   }
 }
 

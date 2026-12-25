@@ -13,6 +13,12 @@ abstract class SessionSurface extends ChangeNotifier {
   ui.Size? get remoteSize;
   RemoteCursor? get cursor => null;
   void sendPointer(int x, int y, int flags);
+
+  /// Sends pointer input without moving or showing the local cursor overlay.
+  /// Defaults to [sendPointer] so external subclasses remain source-compatible.
+  void sendPointerWithoutCursor(int x, int y, int flags) =>
+      sendPointer(x, y, flags);
+
   void sendScancode(int scancode, bool down);
   void sendUnicode(int codeUnit, bool down);
 

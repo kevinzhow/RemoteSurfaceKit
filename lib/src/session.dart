@@ -9,6 +9,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'audio_native.dart';
@@ -67,6 +68,9 @@ class RdpSessionController extends SessionSurface {
   NativeCursor? _nativeCursor;
   @override
   RemoteCursor? get cursor => _nativeCursor == null ? null : _cursor;
+
+  @visibleForTesting
+  RemoteCursor get debugCursor => _cursor;
   late final _channel = _bindings.sessionChannel;
   late final videoTransport = VideoTransportControl(_sendSessionMessage)
     ..addListener(_videoBitrateChanged);
@@ -948,9 +952,16 @@ class RdpSessionController extends SessionSurface {
   void resetCadence() => cadence.reset();
 
   @override
-  void sendPointer(int x, int y, int flags) {
+  void sendPointer(int x, int y, int flags) =>
+      _sendPointer(x, y, flags, moveCursor: true);
+
+  @override
+  void sendPointerWithoutCursor(int x, int y, int flags) =>
+      _sendPointer(x, y, flags, moveCursor: false);
+
+  void _sendPointer(int x, int y, int flags, {required bool moveCursor}) {
     cadence.input(_cadenceNow);
-    _cursor.move(ui.Offset(x.toDouble(), y.toDouble()));
+    if (moveCursor) _cursor.move(ui.Offset(x.toDouble(), y.toDouble()));
     final session = _session;
     if (session != null) _bindings.sendPointer(session, x, y, flags);
   }

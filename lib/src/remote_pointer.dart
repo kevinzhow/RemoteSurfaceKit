@@ -220,6 +220,75 @@ abstract class RemotePointerSink {
   void setView({double? zoom, Offset? pan});
 }
 
+/// Sink for direct touchscreen contacts without gesture translation or local
+/// cursor updates.
+abstract class DirectTouchSink {
+  /// Moves the active contact to [position] in remote pixels.
+  void moveTo(Offset position);
+
+  /// Presses or releases one of [kRemoteButtons]' values at [position] in
+  /// remote pixels.
+  void setButton(Offset position, int flag, bool down);
+}
+
+/// Dispatches direct touchscreen contacts straight to the remote pointer
+/// channel with zero slop deadzone and no local gesture emulation.
+///
+/// Kept separate from [TouchGestureTranslator] so future multi-touch transport
+/// support (such as MS-RDPEI per-contact tracking) can extend this layer
+/// without rewriting `SessionView`.
+class DirectTouchDispatcher {
+  DirectTouchDispatcher({required this.sink});
+
+  final DirectTouchSink sink;
+
+  int? _primaryPointer;
+  Offset _lastRemote = Offset.zero;
+
+  bool get active => _primaryPointer != null;
+
+  void down(PointerDownEvent event, RemoteViewport view) {
+    if (_primaryPointer != null) return;
+    final p = view.toRemote(event.localPosition);
+    if (p == null) return;
+    _primaryPointer = event.pointer;
+    _lastRemote = p;
+    sink.moveTo(p);
+    sink.setButton(p, PointerFlags.button1, true);
+  }
+
+  void move(PointerMoveEvent event, RemoteViewport view) {
+    if (event.pointer != _primaryPointer) return;
+    final p = view.toRemote(event.localPosition, clamp: true);
+    if (p == null) return;
+    _lastRemote = p;
+    sink.moveTo(p);
+  }
+
+  void up(PointerUpEvent event, RemoteViewport view) {
+    if (event.pointer != _primaryPointer) return;
+    _release(view.toRemote(event.localPosition, clamp: true) ?? _lastRemote);
+  }
+
+  void cancel(PointerCancelEvent event, RemoteViewport view) {
+    if (event.pointer != _primaryPointer) return;
+    _release(view.toRemote(event.localPosition, clamp: true) ?? _lastRemote);
+  }
+
+  void abandon({DirectTouchSink? sink}) {
+    if (_primaryPointer == null) return;
+    _primaryPointer = null;
+    (sink ?? this.sink).setButton(_lastRemote, PointerFlags.button1, false);
+  }
+
+  void _release(Offset position) {
+    _primaryPointer = null;
+    _lastRemote = position;
+    sink.moveTo(position);
+    sink.setButton(position, PointerFlags.button1, false);
+  }
+}
+
 /// Translates finger input into remote pointer events.
 ///
 /// InteractiveViewer is the wrong owner: it applies scale and pan together,
@@ -229,10 +298,12 @@ abstract class RemotePointerSink {
 /// gesture to pinch or pan.
 ///
 /// A finger is not a mouse: it has no buttons, no hover, and it hides what it is
-/// pointing at. The two [PointerMode] values are the two established answers.
-/// Gestures shared by both modes are a two-finger drag to scroll and, where the
-/// picture is a viewport the user can magnify, pinch to zoom; the modes differ
-/// in what one finger does.
+/// pointing at. [PointerMode.touch] and [PointerMode.trackpad] translate
+/// touches into pointer gestures here; [PointerMode.directTouch] bypasses this
+/// translator via [DirectTouchDispatcher].
+/// Gestures shared by both translated modes are a two-finger drag to scroll
+/// and, where the picture is a viewport the user can magnify, pinch to zoom;
+/// the modes differ in what one finger does.
 ///
 /// The buttons a finger cannot press come from how many fingers tapped: one
 /// is a click, two is a double-click, three the middle button, and a press
@@ -318,7 +389,7 @@ class TouchGestureTranslator {
 
   void down(PointerDownEvent event) {
     final view = _view;
-    if (view == null) return;
+    if (view == null || _mode == PointerMode.directTouch) return;
     _touches[event.pointer] = _Touch(event.localPosition);
     _peak = math.max(_peak, _touches.length);
 
@@ -368,6 +439,7 @@ class TouchGestureTranslator {
   }
 
   void move(PointerMoveEvent event) {
+    if (_mode == PointerMode.directTouch) return;
     final view = _view;
     final touch = _touches[event.pointer];
     if (view == null || touch == null) return;
@@ -416,13 +488,17 @@ class TouchGestureTranslator {
             pan: view.clampPan(view.pan + (touch.current - previous)),
           );
         }
+      case PointerMode.directTouch:
+        return;
     }
   }
 
   void up(PointerUpEvent event) {
     final view = _view;
     final touch = _touches.remove(event.pointer);
-    if (view == null || touch == null) return;
+    if (view == null || touch == null || _mode == PointerMode.directTouch) {
+      return;
+    }
     if (_touches.isNotEmpty) return;
 
     // Lifting the last finger of a pinch, a scroll or a three-finger tap is
@@ -451,9 +527,9 @@ class TouchGestureTranslator {
   /// Drops every finger and anything held for them. Used when something else
   /// takes the pointer, such as the desk carrying out a window move; the
   /// touches that follow start clean.
-  void abandon() {
+  void abandon({void Function(int flag)? releaseButton}) {
     _touches.clear();
-    _cancelOneFinger();
+    _cancelOneFinger(releaseButton: releaseButton);
     _multi = false;
     _reset();
   }
@@ -470,7 +546,13 @@ class TouchGestureTranslator {
   /// Called on a timer by the view; a press that has not moved becomes a right
   /// click, which is the only way a finger can produce one in touch mode.
   void longPressElapsed() {
-    if (_touches.length != 1 || _moved || _dragging || _longPressFired) return;
+    if (_mode == PointerMode.directTouch ||
+        _touches.length != 1 ||
+        _moved ||
+        _dragging ||
+        _longPressFired) {
+      return;
+    }
     _longPressFired = true;
     _click(PointerFlags.button2);
   }
@@ -571,8 +653,14 @@ class TouchGestureTranslator {
     sink.setButton(flag, false);
   }
 
-  void _cancelOneFinger() {
-    if (_dragging || _pressDrag) sink.setButton(PointerFlags.button1, false);
+  void _cancelOneFinger({void Function(int flag)? releaseButton}) {
+    if (_dragging || _pressDrag) {
+      if (releaseButton != null) {
+        releaseButton(PointerFlags.button1);
+      } else {
+        sink.setButton(PointerFlags.button1, false);
+      }
+    }
     _dragging = false;
     _pressDrag = false;
     _panning = false;

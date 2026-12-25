@@ -32,6 +32,7 @@ class SessionView extends StatefulWidget {
     this.autofocus = true,
     this.canRequestFocus = true,
     this.zoomable = true,
+    this.showCursor,
     this.onZoomChanged,
   });
 
@@ -47,6 +48,14 @@ class SessionView extends StatefulWidget {
   /// viewport the user pans and magnifies. False where the picture is a window
   /// laid out at a size of its own, since nothing there could follow the zoom.
   final bool zoomable;
+
+  /// Whether to mount and drive [RemoteCursorOverlay]. When null, the cursor is
+  /// hidden in [PointerMode.directTouch] and shown in all other pointer modes.
+  final bool? showCursor;
+
+  bool get effectiveShowCursor =>
+      showCursor ?? pointerMode != PointerMode.directTouch;
+
   final ValueChanged<double>? onZoomChanged;
 
   @override
@@ -81,6 +90,9 @@ class SessionViewState extends State<SessionView>
   }
 
   late final _touch = TouchGestureTranslator(sink: this);
+  late final _directTouch = DirectTouchDispatcher(
+    sink: _DirectTouchPointerSink(() => widget.controller),
+  );
   Timer? _longPress;
 
   int _buttons = 0;
@@ -299,6 +311,53 @@ class SessionViewState extends State<SessionView>
   }
 
   @override
+  void didUpdateWidget(SessionView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      _directTouch.abandon(
+        sink: _DirectTouchPointerSink(() => oldWidget.controller),
+      );
+      _touch.abandon(
+        releaseButton: (flag) => oldWidget.controller.sendPointerWithoutCursor(
+          _cursor.dx.floor(),
+          _cursor.dy.floor(),
+          flag,
+        ),
+      );
+      _longPress?.cancel();
+      for (final code in _pressedKeys.values) {
+        oldWidget.controller.sendScancode(code, false);
+      }
+      _pressedKeys.clear();
+      if (_buttons != 0) {
+        for (final entry in kRemoteButtons.entries) {
+          if (_buttons & entry.key != 0) {
+            oldWidget.controller.sendPointerWithoutCursor(
+              _cursor.dx.floor(),
+              _cursor.dy.floor(),
+              entry.value,
+            );
+          }
+        }
+        _buttons = 0;
+      }
+      _mousePointer = null;
+      _trackpadPointer = null;
+      _trackpadPosition = null;
+      _trackpadRemainder = Offset.zero;
+      _trackpadPinching = false;
+      _cursorPlaced = false;
+    } else if (oldWidget.pointerMode != widget.pointerMode) {
+      _directTouch.abandon();
+      _touch.abandon();
+      _longPress?.cancel();
+      if (oldWidget.pointerMode == PointerMode.directTouch) {
+        _cursorPlaced = false;
+      }
+    }
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _viewId = View.of(context).viewId;
@@ -345,14 +404,18 @@ class SessionViewState extends State<SessionView>
 
   // ---------------------------------------------------------------- the sink
 
+  void _sendPointer(int x, int y, int flags) {
+    if (widget.effectiveShowCursor) {
+      widget.controller.sendPointer(x, y, flags);
+    } else {
+      widget.controller.sendPointerWithoutCursor(x, y, flags);
+    }
+  }
+
   @override
   void moveTo(Offset position) {
     _cursor = position;
-    widget.controller.sendPointer(
-      position.dx.floor(),
-      position.dy.floor(),
-      PointerFlags.move,
-    );
+    _sendPointer(position.dx.floor(), position.dy.floor(), PointerFlags.move);
   }
 
   @override
@@ -363,7 +426,7 @@ class SessionViewState extends State<SessionView>
       'flag': flag,
       'down': down,
     });
-    widget.controller.sendPointer(
+    _sendPointer(
       _cursor.dx.floor(),
       _cursor.dy.floor(),
       flag | (down ? PointerFlags.down : 0),
@@ -372,11 +435,7 @@ class SessionViewState extends State<SessionView>
 
   @override
   void wheel(int packet) {
-    widget.controller.sendPointer(
-      _cursor.dx.floor(),
-      _cursor.dy.floor(),
-      packet,
-    );
+    _sendPointer(_cursor.dx.floor(), _cursor.dy.floor(), packet);
   }
 
   @override
@@ -498,6 +557,7 @@ class SessionViewState extends State<SessionView>
       widget.controller.sendScancode(code, false);
     }
     _pressedKeys.clear();
+    _directTouch.abandon();
     _touch.abandon();
     _releaseMouse();
     _trackpadPointer = null;
@@ -552,9 +612,23 @@ class SessionViewState extends State<SessionView>
   // ------------------------------------------------------------------ events
 
   void _onPointerDown(PointerDownEvent event) {
-    _placeCursor();
     _focus.requestFocus();
     if (widget.canRequestFocus) _setRawKeyboard(true);
+    if (event.kind == PointerDeviceKind.touch &&
+        widget.pointerMode == PointerMode.directTouch) {
+      if (widget.effectiveShowCursor) {
+        widget.controller.cursor?.leave();
+      }
+      AgentTrace.log('input.touchDown', {
+        'pointer': event.pointer,
+        'x': event.localPosition.dx.round(),
+        'y': event.localPosition.dy.round(),
+        'remote': _view.toRemote(event.localPosition) != null,
+      });
+      _directTouch.down(event, _view);
+      return;
+    }
+    _placeCursor();
     if (event.kind == PointerDeviceKind.touch) {
       // A touch that reaches here and never becomes a button below has been
       // taken away from this Listener by a recogniser that won the arena --
@@ -587,6 +661,10 @@ class SessionViewState extends State<SessionView>
 
   void _onPointerMove(PointerMoveEvent event) {
     if (event.kind == PointerDeviceKind.touch) {
+      if (widget.pointerMode == PointerMode.directTouch) {
+        _directTouch.move(event, _view);
+        return;
+      }
       _touch.update(
         view: _view,
         mode: widget.pointerMode,
@@ -601,6 +679,10 @@ class SessionViewState extends State<SessionView>
   void _onPointerUp(PointerUpEvent event) {
     if (event.kind == PointerDeviceKind.touch) {
       AgentTrace.log('input.touchUp', {'pointer': event.pointer});
+      if (widget.pointerMode == PointerMode.directTouch) {
+        _directTouch.up(event, _view);
+        return;
+      }
       _touch.update(
         view: _view,
         mode: widget.pointerMode,
@@ -608,6 +690,9 @@ class SessionViewState extends State<SessionView>
       );
       _touch.up(event);
       _longPress?.cancel();
+      if (widget.pointerMode == PointerMode.touch && !_touch.active) {
+        widget.controller.cursor?.leave();
+      }
       return;
     }
     if (event.pointer != _mousePointer) return;
@@ -618,8 +703,15 @@ class SessionViewState extends State<SessionView>
   void _onPointerCancel(PointerCancelEvent event) {
     if (event.kind == PointerDeviceKind.touch) {
       AgentTrace.log('input.touchCancel', {'pointer': event.pointer});
+      if (widget.pointerMode == PointerMode.directTouch) {
+        _directTouch.cancel(event, _view);
+        return;
+      }
       _touch.cancel(event);
       _longPress?.cancel();
+      if (widget.pointerMode == PointerMode.touch && !_touch.active) {
+        widget.controller.cursor?.leave();
+      }
       return;
     }
     if (event.pointer == _mousePointer) _releaseMouse();
@@ -706,8 +798,9 @@ class SessionViewState extends State<SessionView>
                       view: _view,
                       layoutEpoch: _layoutEpoch,
                     ),
-                    if (widget.controller.cursor case final cursor?)
-                      RemoteCursorOverlay(cursor: cursor, view: _view),
+                    if (widget.effectiveShowCursor)
+                      if (widget.controller.cursor case final cursor?)
+                        RemoteCursorOverlay(cursor: cursor, view: _view),
                   ],
                 ),
               ),
@@ -902,4 +995,36 @@ class _ClearPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ClearPainter oldDelegate) => false;
+}
+
+class _DirectTouchPointerSink implements DirectTouchSink {
+  _DirectTouchPointerSink(this._controller);
+
+  final SessionSurface Function() _controller;
+
+  @override
+  void moveTo(Offset position) {
+    _controller().sendPointerWithoutCursor(
+      position.dx.floor(),
+      position.dy.floor(),
+      PointerFlags.move,
+    );
+  }
+
+  @override
+  void setButton(Offset position, int flag, bool down) {
+    final x = position.dx.floor();
+    final y = position.dy.floor();
+    AgentTrace.log('input.button', {
+      'x': x,
+      'y': y,
+      'flag': flag,
+      'down': down,
+    });
+    _controller().sendPointerWithoutCursor(
+      x,
+      y,
+      flag | (down ? PointerFlags.down : 0),
+    );
+  }
 }

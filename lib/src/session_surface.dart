@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
+import 'bindings.dart' show TouchAction;
 import 'graphics/frame.dart';
 import 'remote_cursor.dart';
 
@@ -18,6 +19,19 @@ abstract class SessionSurface extends ChangeNotifier {
   /// Defaults to [sendPointer] so external subclasses remain source-compatible.
   void sendPointerWithoutCursor(int x, int y, int flags) =>
       sendPointer(x, y, flags);
+
+  /// Whether the remote session currently accepts multi-touch contacts over
+  /// MS-RDPEI. Defaults to false so external subclasses remain source-compatible.
+  bool get canTouch => false;
+
+  /// Sends one MS-RDPEI contact event without updating local cursor state.
+  /// Defaults to a no-op so external subclasses remain source-compatible.
+  void sendTouch({
+    required int pointerId,
+    required TouchAction action,
+    required int x,
+    required int y,
+  }) {}
 
   void sendScancode(int scancode, bool down);
   void sendUnicode(int codeUnit, bool down);
